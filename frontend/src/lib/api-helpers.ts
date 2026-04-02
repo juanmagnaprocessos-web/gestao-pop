@@ -1,0 +1,154 @@
+import api from "@/api/client";
+import axios from "axios";
+
+// Departamentos
+export async function fetchDepartments() {
+  const { data } = await api.get("/departamentos");
+  return data as Array<{ id: number; nome: string; sigla: string; criado_em: string }>;
+}
+
+// Processos
+export async function fetchProcesses() {
+  const { data } = await api.get("/processos");
+  return data as any[];
+}
+
+export async function fetchProcessById(id: number) {
+  const { data } = await api.get(`/processos/${id}`);
+  return data as any;
+}
+
+export async function fetchProcessHistory(id: number) {
+  const { data } = await api.get(`/processos/${id}/historico`);
+  return data as any[];
+}
+
+export async function updateProcessStatus(id: number, status: string, comentarios?: string) {
+  const { data } = await api.patch(`/processos/${id}/status`, { status, comentarios });
+  return data;
+}
+
+export async function fetchProcessCount() {
+  const { data } = await api.get("/processos/contagem");
+  return data as Record<string, number>;
+}
+
+export async function fetchExpiringProcesses(dias: number = 30) {
+  const { data } = await api.get(`/processos/vencendo?dias=${dias}`);
+  return data as any[];
+}
+
+// Solicitacoes
+export async function fetchTokens() {
+  const { data } = await api.get("/solicitacoes/tokens");
+  return data as any[];
+}
+
+export async function createSolicitation(nome_processo: string, departamento_id: number, data_revisao?: string) {
+  const { data } = await api.post("/solicitacoes", { nome_processo, departamento_id, data_revisao });
+  return data as { processo_id: number; token: string };
+}
+
+// Formulario publico (sem auth)
+export async function fetchTokenData(token: string) {
+  const { data } = await axios.get(`/api/formulario/${token}`);
+  return data as any;
+}
+
+export async function submitForm(token: string, preenchido_por: string, dados: any, data_revisao?: string) {
+  const { data } = await axios.post(`/api/formulario/${token}`, {
+    preenchido_por,
+    dados,
+    data_revisao,
+  });
+  return data;
+}
+
+export async function uploadStepImage(token: string, stepNumber: number, file: File) {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("step_number", String(stepNumber));
+  const { data } = await axios.post(`/api/formulario/${token}/upload`, formData);
+  return data.url as string;
+}
+
+// Documentos
+export async function generateWord(processoId: number) {
+  const response = await api.get(`/documentos/${processoId}/download/word`, {
+    responseType: "blob",
+  });
+  return response;
+}
+
+export async function generateFlowchart(processoId: number) {
+  const response = await api.get(`/documentos/${processoId}/download/fluxograma`, {
+    responseType: "blob",
+  });
+  return response;
+}
+
+export async function generateWordDoc(processoId: number) {
+  const response = await api.post(`/documentos/${processoId}/word`, null, {
+    responseType: "blob",
+  });
+  return response;
+}
+
+export async function generateFlowchartDoc(processoId: number) {
+  const response = await api.post(`/documentos/${processoId}/fluxograma`, null, {
+    responseType: "blob",
+  });
+  return response;
+}
+
+export async function fetchMermaidHtml(processoId: number) {
+  const { data } = await api.get(`/documentos/${processoId}/mermaid-html`);
+  return data as { html: string; mermaid_code: string };
+}
+
+export async function createMiroBoard(processoId: number) {
+  const { data } = await api.post(`/miro/${processoId}/create-board`);
+  return data as { board_url: string; board_id: string };
+}
+
+// Calendario
+export async function fetchCalendarReviews(mes?: number, ano?: number) {
+  const params = new URLSearchParams();
+  if (mes) params.set("mes", String(mes));
+  if (ano) params.set("ano", String(ano));
+  const { data } = await api.get(`/calendario/revisoes?${params}`);
+  return data as any[];
+}
+
+export async function fetchUpcomingReviews(dias: number = 30) {
+  const { data } = await api.get(`/calendario/proximas?dias=${dias}`);
+  return data as any[];
+}
+
+// Usuarios
+export async function fetchUsers() {
+  const { data } = await api.get("/usuarios");
+  return data as any[];
+}
+
+export async function createUser(nome: string, email: string, senha: string, perfil: string) {
+  const { data } = await api.post("/usuarios", { nome, email, senha, perfil });
+  return data;
+}
+
+// Notificacoes
+export async function fetchNotifications() {
+  const { data } = await api.get("/notificacoes");
+  return data as any[];
+}
+
+// Helper para download de blob
+export function downloadBlob(response: any, filename: string) {
+  const blob = new Blob([response.data]);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
