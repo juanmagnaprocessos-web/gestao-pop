@@ -1,5 +1,6 @@
 import api from "@/api/client";
 import axios from "axios";
+import formClient, { setFormJwt, clearFormJwt } from "@/lib/formClient";
 
 // Departamentos
 export async function fetchDepartments() {
@@ -28,6 +29,15 @@ export async function updateProcessStatus(id: number, status: string, comentario
   return data;
 }
 
+export async function updateProcessDados(
+  id: number,
+  dados: any,
+  data_revisao?: string
+) {
+  const { data } = await api.patch(`/processos/${id}/dados`, { dados, data_revisao });
+  return data as { mensagem: string; processo_id: number };
+}
+
 export async function fetchProcessCount() {
   const { data } = await api.get("/processos/contagem");
   return data as Record<string, number>;
@@ -49,18 +59,84 @@ export async function createSolicitation(nome_processo: string, departamento_id:
   return data as { processo_id: number; token: string };
 }
 
-// Formulario publico (sem auth)
-export async function fetchTokenData(token: string) {
-  const { data } = await axios.get(`/api/formulario/${token}`);
-  return data as any;
+// ═══════════════════════════════════════════════════════════════
+// Formulario publico — rascunho persistente + login vinculado
+// ═══════════════════════════════════════════════════════════════
+
+export type EstadoFormulario =
+  | "nao_encontrado"
+  | "expirado"
+  | "enviado"
+  | "novo"
+  | "rascunho";
+
+export interface StatusFormulario {
+  estado: EstadoFormulario;
+  nome_processo: string | null;
+  tem_acesso_criado: boolean;
 }
 
-export async function submitForm(token: string, preenchido_por: string, dados: any, data_revisao?: string) {
-  const { data } = await axios.post(`/api/formulario/${token}`, {
+export async function fetchFormularioStatus(token: string): Promise<StatusFormulario> {
+  // Sem auth — usa axios cru para nao carregar nenhum JWT
+  const { data } = await axios.get(`/api/formulario/${token}/status`);
+  return data;
+}
+
+export async function claimFormulario(
+  token: string,
+  body: { nome: string; email: string; senha: string }
+) {
+  // Sem auth — usa axios cru (sem interceptor)
+  const { data } = await axios.post(`/api/formulario/${token}/claim`, body);
+  setFormJwt(token, data.access_token);
+  return data as { access_token: string; user: any };
+}
+
+export async function loginFormulario(
+  token: string,
+  body: { email: string; senha: string }
+) {
+  // Login pelo endpoint global, mas em axios cru — NAO toca no localStorage
+  const { data } = await axios.post(`/api/auth/login`, body);
+  setFormJwt(token, data.access_token);
+  return data as { access_token: string; user: any };
+}
+
+export async function fetchFormulario(token: string) {
+  const { data } = await formClient.get(`/formulario/${token}`);
+  return data as {
+    token: string;
+    tipo: string;
+    processo: any;
+    rascunho: { dados: any; atualizado_em: string } | null;
+  };
+}
+
+export async function salvarRascunhoFormulario(
+  token: string,
+  dados: any,
+  signal?: AbortSignal
+) {
+  const { data } = await formClient.patch(
+    `/formulario/${token}/rascunho`,
+    { dados },
+    { signal }
+  );
+  return data as { atualizado_em: string };
+}
+
+export async function enviarFormulario(
+  token: string,
+  preenchido_por: string,
+  dados: any,
+  data_revisao?: string
+) {
+  const { data } = await formClient.post(`/formulario/${token}`, {
     preenchido_por,
     dados,
     data_revisao,
   });
+  clearFormJwt(token);
   return data;
 }
 
@@ -68,7 +144,7 @@ export async function uploadStepImage(token: string, stepNumber: number, file: F
   const formData = new FormData();
   formData.append("file", file);
   formData.append("step_number", String(stepNumber));
-  const { data } = await axios.post(`/api/formulario/${token}/upload`, formData);
+  const { data } = await formClient.post(`/formulario/${token}/upload`, formData);
   return data.url as string;
 }
 
@@ -133,6 +209,19 @@ export async function fetchUsers() {
 
 export async function createUser(nome: string, email: string, senha: string, perfil: string) {
   const { data } = await api.post("/usuarios", { nome, email, senha, perfil });
+  return data;
+}
+
+export async function updateUser(
+  id: number,
+  payload: { nome?: string; perfil?: string; ativo?: boolean }
+) {
+  const { data } = await api.patch(`/usuarios/${id}`, payload);
+  return data;
+}
+
+export async function resetUserPassword(id: number, nova_senha: string) {
+  const { data } = await api.patch(`/usuarios/${id}/senha`, { nova_senha });
   return data;
 }
 

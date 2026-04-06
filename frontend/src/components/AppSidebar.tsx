@@ -13,21 +13,23 @@ import { useState } from "react";
 import magnaLogo from "@/assets/magna-logo.png";
 
 const navItems = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/processos", label: "Processos", icon: FolderOpen },
-  { to: "/solicitacoes", label: "Solicitações", icon: FileText },
-  { to: "/calendario", label: "Calendário", icon: CalendarDays },
-  { to: "/configuracoes", label: "Configurações", icon: Settings },
+  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, interno: true },
+  { to: "/processos", label: "Processos", icon: FolderOpen, interno: false },
+  { to: "/solicitacoes", label: "Solicitações", icon: FileText, interno: true },
+  { to: "/calendario", label: "Calendário", icon: CalendarDays, interno: true },
+  { to: "/configuracoes", label: "Configurações", icon: Settings, interno: true },
 ];
 
 interface AppSidebarProps {
   onLogout: () => void;
   userName?: string;
+  externo?: boolean;
 }
 
-export function AppSidebar({ onLogout, userName }: AppSidebarProps) {
+export function AppSidebar({ onLogout, userName, externo = false }: AppSidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
+  const itensVisiveis = externo ? navItems.filter((i) => !i.interno) : navItems;
 
   return (
     <aside
@@ -53,7 +55,7 @@ export function AppSidebar({ onLogout, userName }: AppSidebarProps) {
 
       {/* Navigation */}
       <nav className="flex-1 py-4 px-2 space-y-1">
-        {navItems.map(({ to, label, icon: Icon }) => {
+        {itensVisiveis.map(({ to, label, icon: Icon }) => {
           const isActive = location.pathname.startsWith(to);
           return (
             <NavLink

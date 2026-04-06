@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.database import obter_processo
-from app.dependencies import get_current_user
+from app.dependencies import require_interno
 from app.routers.documentos import _normalizar_dados
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ def _get_miro_token() -> str:
 @router.post("/{processo_id}/create-board")
 async def create_miro_board_endpoint(
     processo_id: int,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_interno),
 ) -> dict:
     """Cria um board no Miro com o fluxograma do processo."""
     miro_token = _get_miro_token()

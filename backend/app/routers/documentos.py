@@ -6,10 +6,16 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pathlib import Path
 
 from app.database import obter_processo, salvar_arquivos_gerados
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, eh_visualizador_externo
 from app.config import SAIDA_DIR
 
 router = APIRouter()
+
+
+def _garantir_acesso(user: dict, proc: dict):
+    """Visualizador externo so acessa documentos de processos aprovados."""
+    if eh_visualizador_externo(user) and proc.get("status") != "aprovado":
+        raise HTTPException(status_code=403, detail="Acesso restrito")
 
 
 def _normalizar_dados(dados: dict) -> dict:
@@ -86,6 +92,7 @@ def gerar_word(processo_id: int, user: dict = Depends(get_current_user)):
     proc = obter_processo(processo_id)
     if not proc:
         raise HTTPException(status_code=404, detail="Processo nao encontrado")
+    _garantir_acesso(user, proc)
 
     dados = json.loads(proc["dados"]) if proc.get("dados") else {}
     dados["nome_processo"] = proc["nome"]
@@ -118,6 +125,7 @@ def gerar_fluxograma(processo_id: int, user: dict = Depends(get_current_user)):
     proc = obter_processo(processo_id)
     if not proc:
         raise HTTPException(status_code=404, detail="Processo nao encontrado")
+    _garantir_acesso(user, proc)
 
     dados = json.loads(proc["dados"]) if proc.get("dados") else {}
     dados["nome_processo"] = proc["nome"]
@@ -134,6 +142,7 @@ def mermaid_html(processo_id: int, user: dict = Depends(get_current_user)):
     proc = obter_processo(processo_id)
     if not proc:
         raise HTTPException(status_code=404, detail="Processo nao encontrado")
+    _garantir_acesso(user, proc)
 
     dados = json.loads(proc["dados"]) if proc.get("dados") else {}
     dados["nome_processo"] = proc["nome"]
@@ -150,6 +159,7 @@ def download(processo_id: int, tipo: str, user: dict = Depends(get_current_user)
     proc = obter_processo(processo_id)
     if not proc:
         raise HTTPException(status_code=404, detail="Processo nao encontrado")
+    _garantir_acesso(user, proc)
 
     if tipo == "word":
         arquivo = proc.get("arquivo_word", "")

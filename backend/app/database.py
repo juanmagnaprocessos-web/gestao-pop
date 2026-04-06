@@ -148,7 +148,36 @@ def _criar_tabelas(conn: sqlite3.Connection):
             FOREIGN KEY (processo_id) REFERENCES processos(id),
             FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
         );
+
+        CREATE TABLE IF NOT EXISTS form_rascunhos (
+            token TEXT PRIMARY KEY,
+            processo_id INTEGER NOT NULL,
+            dados JSON NOT NULL,
+            atualizado_em TEXT NOT NULL,
+            FOREIGN KEY (token) REFERENCES form_tokens(token) ON DELETE CASCADE,
+            FOREIGN KEY (processo_id) REFERENCES processos(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_form_rascunhos_atualizado
+            ON form_rascunhos(atualizado_em);
     """)
+
+
+def _aplicar_migracoes(conn: sqlite3.Connection):
+    """Migrations idempotentes para bancos pre-existentes."""
+    # form_tokens.usuario_vinculado_id — vincula token ao usuario que reivindicou
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(form_tokens)").fetchall()}
+    if "usuario_vinculado_id" not in cols:
+        conn.execute(
+            "ALTER TABLE form_tokens ADD COLUMN usuario_vinculado_id INTEGER "
+            "REFERENCES usuarios(id)"
+        )
+
+    # usuarios.origem — marca usuarios criados via claim do formulario
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(usuarios)").fetchall()}
+    if "origem" not in cols:
+        conn.execute("ALTER TABLE usuarios ADD COLUMN origem TEXT")
+    conn.commit()
 
 
 def _popular_departamentos(conn: sqlite3.Connection):
@@ -182,6 +211,7 @@ def init_db():
     conn = get_db()
     try:
         _criar_tabelas(conn)
+        _aplicar_migracoes(conn)
         _popular_departamentos(conn)
         _criar_admin_padrao(conn)
         conn.commit()
@@ -223,7 +253,7 @@ def autenticar(email: str, senha: str) -> dict | None:
     conn = get_db()
     try:
         cursor = conn.execute(
-            "SELECT id, nome, email, senha_hash, perfil FROM usuarios "
+            "SELECT id, nome, email, senha_hash, perfil, origem FROM usuarios "
             "WHERE email = ? AND ativo = 1",
             (email,),
         )
@@ -234,6 +264,7 @@ def autenticar(email: str, senha: str) -> dict | None:
                 "nome": row["nome"],
                 "email": row["email"],
                 "perfil": row["perfil"],
+                "origem": row["origem"],
             }
         return None
     finally:
@@ -266,6 +297,73 @@ def listar_usuarios() -> list:
             "FROM usuarios ORDER BY nome"
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def obter_usuario(usuario_id: int) -> dict | None:
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT id, nome, email, perfil, ativo, criado_em, atualizado_em "
+            "FROM usuarios WHERE id = ?",
+            (usuario_id,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def atualizar_usuario(
+    usuario_id: int,
+    nome: str | None = None,
+    perfil: str | None = None,
+    ativo: bool | None = None,
+) -> bool:
+    """Atualiza nome, perfil e/ou status de um usuario. Retorna True se algo mudou."""
+    conn = get_db()
+    try:
+        campos = []
+        valores: list = []
+        if nome is not None:
+            campos.append("nome = ?")
+            valores.append(nome)
+        if perfil is not None:
+            if perfil not in ("admin", "validador", "visualizador"):
+                raise ValueError(f"perfil invalido: {perfil}")
+            campos.append("perfil = ?")
+            valores.append(perfil)
+        if ativo is not None:
+            campos.append("ativo = ?")
+            valores.append(1 if ativo else 0)
+        if not campos:
+            return False
+        agora = _agora()
+        campos.append("atualizado_em = ?")
+        valores.append(agora)
+        valores.append(usuario_id)
+        cursor = conn.execute(
+            f"UPDATE usuarios SET {', '.join(campos)} WHERE id = ?",
+            valores,
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def redefinir_senha_usuario(usuario_id: int, nova_senha: str) -> bool:
+    """Redefine a senha de um usuario (admin-only)."""
+    conn = get_db()
+    try:
+        senha_hash = _hash_senha(nova_senha)
+        agora = _agora()
+        cursor = conn.execute(
+            "UPDATE usuarios SET senha_hash = ?, atualizado_em = ? WHERE id = ?",
+            (senha_hash, agora, usuario_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
     finally:
         conn.close()
 
@@ -514,14 +612,308 @@ def listar_tokens() -> list:
         rows = conn.execute(
             """SELECT ft.*, p.nome AS processo_nome, p.codigo AS processo_codigo,
                       u.nome AS criador_nome,
-                      d.nome AS departamento_nome
+                      uv.nome AS vinculado_nome,
+                      uv.email AS vinculado_email,
+                      d.nome AS departamento_nome,
+                      fr.atualizado_em AS rascunho_atualizado_em
                FROM form_tokens ft
                LEFT JOIN processos p ON ft.processo_id = p.id
                LEFT JOIN usuarios u ON ft.criado_por = u.id
+               LEFT JOIN usuarios uv ON ft.usuario_vinculado_id = uv.id
                LEFT JOIN departamentos d ON p.departamento_id = d.id
+               LEFT JOIN form_rascunhos fr ON fr.token = ft.token
                ORDER BY ft.criado_em DESC"""
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Rascunho persistente + claim do formulario publico
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def obter_status_token(token: str) -> dict:
+    """Estado do token para a tela inicial do formulario publico.
+
+    Retorna {estado, nome_processo, tem_acesso_criado}. Estados:
+    nao_encontrado | expirado | enviado | rascunho | novo
+    Nao vaza o email do usuario vinculado.
+    """
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT ft.token, ft.usado, ft.expira_em, ft.usuario_vinculado_id,
+                      p.nome AS processo_nome
+               FROM form_tokens ft
+               LEFT JOIN processos p ON ft.processo_id = p.id
+               WHERE ft.token = ?""",
+            (token,),
+        ).fetchone()
+        if not row:
+            return {"estado": "nao_encontrado", "nome_processo": None,
+                    "tem_acesso_criado": False}
+
+        tem_acesso = row["usuario_vinculado_id"] is not None
+        if row["usado"] == 1:
+            return {"estado": "enviado", "nome_processo": row["processo_nome"],
+                    "tem_acesso_criado": tem_acesso}
+        try:
+            expira = datetime.strptime(row["expira_em"], "%Y-%m-%dT%H:%M:%S")
+        except (ValueError, TypeError):
+            expira = datetime.now() - timedelta(days=1)
+        if datetime.now() > expira:
+            return {"estado": "expirado", "nome_processo": row["processo_nome"],
+                    "tem_acesso_criado": tem_acesso}
+        estado = "rascunho" if tem_acesso else "novo"
+        return {"estado": estado, "nome_processo": row["processo_nome"],
+                "tem_acesso_criado": tem_acesso}
+    finally:
+        conn.close()
+
+
+def obter_token_com_usuario(token: str) -> dict | None:
+    """Row completo de form_tokens (usado pela dependency require_token_owner)."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT * FROM form_tokens WHERE token = ?", (token,)
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def criar_usuario_externo(nome: str, email: str, senha: str) -> int:
+    """Cria usuario perfil 'visualizador' com origem='formulario'.
+
+    Retorna o id. Levanta sqlite3.IntegrityError se o email ja existir.
+    """
+    conn = get_db()
+    try:
+        agora = _agora()
+        senha_hash = _hash_senha(senha)
+        cursor = conn.execute(
+            """INSERT INTO usuarios (nome, email, senha_hash, perfil, origem, criado_em)
+               VALUES (?, ?, ?, 'visualizador', 'formulario', ?)""",
+            (nome, email, senha_hash, agora),
+        )
+        conn.commit()
+        return cursor.lastrowid
+    finally:
+        conn.close()
+
+
+def vincular_usuario_ao_token(token: str, usuario_id: int, dias_extensao: int = 30):
+    """Vincula o usuario ao token e estende a validade a partir de agora."""
+    conn = get_db()
+    try:
+        novo_expira = (
+            datetime.now() + timedelta(days=dias_extensao)
+        ).strftime("%Y-%m-%dT%H:%M:%S")
+        conn.execute(
+            """UPDATE form_tokens
+               SET usuario_vinculado_id = ?, expira_em = ?
+               WHERE token = ?""",
+            (usuario_id, novo_expira, token),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def registrar_claim_audit(
+    processo_id: int, usuario_id: int, ip: str, email: str, user_agent: str
+):
+    """[DEPRECATED] Registra o claim no historico_processos para auditoria.
+    Usado pelo fluxo antigo com auth — mantido para retrocompat.
+    """
+    conn = get_db()
+    try:
+        agora = _agora()
+        detalhes = f"IP={ip or '?'} | Email={email} | UA={(user_agent or '?')[:200]}"
+        conn.execute(
+            """INSERT INTO historico_processos
+               (processo_id, acao, usuario_id, detalhes, criado_em)
+               VALUES (?, 'claim_formulario', ?, ?, ?)""",
+            (processo_id, usuario_id, detalhes, agora),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def registrar_submit_audit(
+    processo_id: int, ip: str, preenchido_por: str, user_agent: str
+):
+    """Registra a submissao do formulario no historico (sem auth).
+
+    Como nao ha mais usuario vinculado, registra IP + nome declarado +
+    user-agent como rastreabilidade minima.
+    """
+    conn = get_db()
+    try:
+        agora = _agora()
+        detalhes = (
+            f"IP={ip or '?'} | "
+            f"Preenchido por: {preenchido_por or '?'} | "
+            f"UA={(user_agent or '?')[:200]}"
+        )
+        conn.execute(
+            """INSERT INTO historico_processos
+               (processo_id, acao, usuario_id, detalhes, criado_em)
+               VALUES (?, 'submit_audit', NULL, ?, ?)""",
+            (processo_id, detalhes, agora),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def upsert_rascunho(token: str, processo_id: int, dados: dict) -> str:
+    """Upsert do rascunho. Retorna atualizado_em."""
+    conn = get_db()
+    try:
+        agora = _agora()
+        dados_json = json.dumps(dados, ensure_ascii=False)
+        conn.execute(
+            """INSERT INTO form_rascunhos (token, processo_id, dados, atualizado_em)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(token) DO UPDATE SET
+                   dados = excluded.dados,
+                   atualizado_em = excluded.atualizado_em""",
+            (token, processo_id, dados_json, agora),
+        )
+        conn.commit()
+        return agora
+    finally:
+        conn.close()
+
+
+def obter_rascunho(token: str) -> dict | None:
+    """Retorna {dados, atualizado_em} ou None se nao houver rascunho."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT dados, atualizado_em FROM form_rascunhos WHERE token = ?",
+            (token,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            dados = json.loads(row["dados"])
+        except (json.JSONDecodeError, TypeError):
+            dados = {}
+        return {"dados": dados, "atualizado_em": row["atualizado_em"]}
+    finally:
+        conn.close()
+
+
+def obter_rascunho_por_processo(processo_id: int) -> dict | None:
+    """Retorna o rascunho mais recente para um processo (visao do admin)."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT dados, atualizado_em, token
+               FROM form_rascunhos
+               WHERE processo_id = ?
+               ORDER BY atualizado_em DESC
+               LIMIT 1""",
+            (processo_id,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            dados = json.loads(row["dados"])
+        except (json.JSONDecodeError, TypeError):
+            dados = {}
+        return {
+            "dados": dados,
+            "atualizado_em": row["atualizado_em"],
+            "token": row["token"],
+        }
+    finally:
+        conn.close()
+
+
+def revogar_vinculo_token(token: str, admin_id: int) -> bool:
+    """Reseta o vinculo do token para permitir novo claim. Apaga o rascunho."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT processo_id, usuario_vinculado_id FROM form_tokens WHERE token = ?",
+            (token,),
+        ).fetchone()
+        if not row:
+            return False
+        agora = _agora()
+        conn.execute(
+            "UPDATE form_tokens SET usuario_vinculado_id = NULL WHERE token = ?",
+            (token,),
+        )
+        conn.execute("DELETE FROM form_rascunhos WHERE token = ?", (token,))
+        conn.execute(
+            """INSERT INTO historico_processos
+               (processo_id, acao, usuario_id, detalhes, criado_em)
+               VALUES (?, 'claim_revogado', ?,
+                       'Vinculo do formulario revogado pelo admin', ?)""",
+            (row["processo_id"], admin_id, agora),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def submeter_formulario_final(
+    token: str, dados: dict, preenchido_por: str, data_revisao: str | None = None
+) -> int:
+    """Submissao final: copia rascunho -> processos.dados, marca token usado,
+    deleta rascunho. Retorna processo_id. Transacional."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT processo_id FROM form_tokens WHERE token = ?", (token,)
+        ).fetchone()
+        if not row:
+            raise ValueError("Token nao encontrado")
+        processo_id = row["processo_id"]
+        agora = _agora()
+        if not data_revisao:
+            proc = conn.execute(
+                "SELECT data_revisao FROM processos WHERE id = ?", (processo_id,)
+            ).fetchone()
+            data_revisao = (
+                proc["data_revisao"]
+                if proc and proc["data_revisao"]
+                else (datetime.now() + timedelta(days=365)).strftime("%Y-%m-%d")
+            )
+        conn.execute(
+            """UPDATE processos
+               SET dados = ?, preenchido_por = ?, status = 'pendente',
+                   atualizado_em = ?, data_revisao = ?
+               WHERE id = ?""",
+            (
+                json.dumps(dados, ensure_ascii=False),
+                preenchido_por,
+                agora,
+                data_revisao,
+                processo_id,
+            ),
+        )
+        conn.execute(
+            "UPDATE form_tokens SET usado = 1, usado_em = ? WHERE token = ?",
+            (agora, token),
+        )
+        conn.execute("DELETE FROM form_rascunhos WHERE token = ?", (token,))
+        conn.execute(
+            """INSERT INTO historico_processos
+               (processo_id, acao, detalhes, criado_em)
+               VALUES (?, 'preenchido', ?, ?)""",
+            (processo_id, f"Formulario preenchido por {preenchido_por}", agora),
+        )
+        conn.commit()
+        return processo_id
     finally:
         conn.close()
 
@@ -558,6 +950,40 @@ def criar_solicitacao(nome_processo: str, departamento_id: int, criado_por_id: i
         )
         conn.commit()
         return processo_id, token
+    finally:
+        conn.close()
+
+
+def editar_dados_processo(
+    processo_id: int,
+    dados: dict,
+    admin_id: int,
+    data_revisao: str | None = None,
+):
+    """Edita os dados JSON de um processo existente (admin).
+
+    Nao muda o status nem o preenchedor original. Registra no historico.
+    """
+    conn = get_db()
+    try:
+        agora = _agora()
+        campos = ["dados = ?", "atualizado_em = ?"]
+        valores: list = [json.dumps(dados, ensure_ascii=False), agora]
+        if data_revisao:
+            campos.append("data_revisao = ?")
+            valores.append(data_revisao)
+        valores.append(processo_id)
+        conn.execute(
+            f"UPDATE processos SET {', '.join(campos)} WHERE id = ?",
+            valores,
+        )
+        conn.execute(
+            """INSERT INTO historico_processos
+               (processo_id, acao, usuario_id, dados_snapshot, detalhes, criado_em)
+               VALUES (?, 'editado_admin', ?, ?, 'Conteudo editado pelo administrador', ?)""",
+            (processo_id, admin_id, json.dumps(dados, ensure_ascii=False), agora),
+        )
+        conn.commit()
     finally:
         conn.close()
 

@@ -17,7 +17,7 @@ SECRET_KEY = os.getenv("SECRET_KEY", "magna-pop-secret-key-change-in-production"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",")
+CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:5176,http://localhost:3000").split(",")
 
 # Miro API (token pessoal sem expiracao — criar em https://miro.com/app/settings/user-profile/apps)
 MIRO_ACCESS_TOKEN = os.getenv("MIRO_ACCESS_TOKEN", "")

@@ -1,17 +1,28 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FolderOpen, Eye, CheckCircle2, XCircle, Clock, FileDown, Loader2, FileImage, Printer, Download, Pencil, ExternalLink } from "lucide-react";
+import { FolderOpen, Eye, CheckCircle2, XCircle, Clock, FileDown, Loader2, FileImage, Printer, Download, Pencil, ExternalLink, Save } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth, isVisualizadorExterno } from "@/contexts/AuthContext";
+import { FormWizard } from "@/components/wizard/FormWizard";
+import { ProcessoDados } from "@/components/wizard/types";
+import {
+  emptyProcessoDados,
+  hidratarDados,
+  parseFerramentas,
+  computeIsValidPermissive,
+} from "@/components/wizard/helpers";
 import {
   fetchProcesses,
   updateProcessStatus,
+  updateProcessDados,
   generateWordDoc,
   downloadBlob,
   fetchMermaidHtml,
@@ -57,10 +68,18 @@ function parseDados(dados: any): DadosParsed {
 }
 
 export default function Processos() {
+  const { user } = useAuth();
+  const externo = isVisualizadorExterno(user);
+  const isAdmin = user?.perfil === "admin";
   const [selectedProcess, setSelectedProcess] = useState<any>(null);
   const [parsedDados, setParsedDados] = useState<DadosParsed>({});
   const [notes, setNotes] = useState("");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  // Edicao admin
+  const [editingProcess, setEditingProcess] = useState<any>(null);
+  const [editDados, setEditDados] = useState<ProcessoDados>(emptyProcessoDados());
+  const [editDataRevisao, setEditDataRevisao] = useState<string>("");
+  const [savingEdit, setSavingEdit] = useState(false);
   const [mermaidHtml, setMermaidHtml] = useState<string | null>(null);
   const [mermaidCode, setMermaidCode] = useState<string | null>(null);
   const [mermaidProcessName, setMermaidProcessName] = useState("");
@@ -79,6 +98,111 @@ export default function Processos() {
     setSelectedProcess(process);
     setNotes(process.comentarios || "");
     setParsedDados(parseDados(process.dados));
+  };
+
+  const openEdit = (process: any) => {
+    const raw = parseDados(process.dados) as any;
+    // Hidrata usando o helper compartilhado do wizard (ja trata todos os campos
+    // novos com defaults vazios + fallback de nomes camelCase/snake_case)
+    const hidr = hidratarDados(raw);
+    // Sobrescreve preenchidoPor com o valor do processo se houver (legado salva
+    // em coluna separada `preenchido_por`)
+    if (!hidr.preenchidoPor && process.preenchido_por) {
+      hidr.preenchidoPor = process.preenchido_por;
+    }
+    // Setor pre-preenchido com departamento se nao houver setor salvo
+    if (!hidr.setor && process.departamento_nome) {
+      hidr.setor = process.departamento_nome;
+    }
+    setEditDados(hidr);
+    setEditDataRevisao((process.data_revisao || "").slice(0, 10));
+    setEditingProcess(process);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingProcess) return;
+    setSavingEdit(true);
+    try {
+      const payload: any = {
+        // Identificacao do processo (legado, snake_case)
+        nome_processo: editingProcess.nome,
+        // Sec 1
+        setor: editDados.setor,
+        processoTipo: editDados.processoTipo,
+        // Sec 2
+        cargo: editDados.cargo,
+        tempoExecucao: editDados.tempoExecucao,
+        frequencia: editDados.frequencia,
+        volumeMensal: editDados.volumeMensal,
+        sucessividade: editDados.sucessividade,
+        // Sec 3
+        objetivo: editDados.objetivo,
+        gatilho: editDados.gatilho,
+        resultadoFinal: editDados.resultadoFinal,
+        areasImpactadas: editDados.areasImpactadas,
+        participantes: editDados.participantes,
+        // Sec 4
+        ferramentas: parseFerramentas(editDados.ferramentas),
+        etapas: editDados.etapas.map((e) => {
+          const base: any = {
+            titulo: e.titulo,
+            tipo: e.tipo,
+            tempoMedio: e.tempoMedio,
+          };
+          if (e.tipo === "atividade") {
+            base.descricao = e.descricao;
+            base.ferramenta = e.ferramenta;
+            base.imagem_url = e.imagem_url;
+          } else {
+            base.pergunta = e.pergunta;
+            base.ramificacoes = (e.ramificacoes || []).map((r) => ({
+              nome: r.nome,
+              apos_ramo: r.apos_ramo,
+              sub_etapas: r.sub_etapas
+                .filter((s) => s.titulo.trim() !== "")
+                .map((s) => ({
+                  titulo: s.titulo,
+                  descricao: s.descricao,
+                  ferramenta: s.ferramenta,
+                })),
+            }));
+          }
+          return base;
+        }),
+        // Sec 5
+        responsavel: editDados.responsavel,
+        substituto: editDados.substituto,
+        aprovador: editDados.aprovador,
+        notificados: editDados.notificados,
+        // Sec 6
+        errosComuns: editDados.errosComuns,
+        solucoes: editDados.solucoes,
+        situacoesCriticas: editDados.situacoesCriticas,
+        prazosLegais: editDados.prazosLegais,
+        consequenciasNaoExecucao: editDados.consequenciasNaoExecucao,
+        regrasNormas: editDados.regrasNormas,
+        // Sec 7
+        oQueMudaria: editDados.oQueMudaria,
+        automatizaveis: editDados.automatizaveis,
+        informacoesValidar: editDados.informacoesValidar,
+        feedbackAdicional: editDados.feedbackAdicional,
+        // Outros
+        observacoes: editDados.observacoes,
+      };
+      await updateProcessDados(
+        editingProcess.id,
+        payload,
+        editDataRevisao || undefined
+      );
+      queryClient.invalidateQueries({ queryKey: ["processes"] });
+      toast({ title: "Processo atualizado com sucesso!" });
+      setEditingProcess(null);
+    } catch (err) {
+      console.error(err);
+      toast({ variant: "destructive", title: "Erro ao salvar alteracoes" });
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const handleUpdateStatus = async (status: string) => {
@@ -139,9 +263,13 @@ export default function Processos() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-3xl font-display font-bold text-foreground">Processos</h1>
+        <h1 className="text-3xl font-display font-bold text-foreground">
+          {externo ? "Procedimentos Aprovados" : "Processos"}
+        </h1>
         <p className="text-muted-foreground mt-1">
-          Gerencie e valide procedimentos operacionais padrão
+          {externo
+            ? "Consulte os POPs aprovados e disponíveis para uso"
+            : "Gerencie e valide procedimentos operacionais padrão"}
         </p>
       </div>
 
@@ -190,6 +318,11 @@ export default function Processos() {
                       <Button variant="outline" size="sm" className="gap-1.5" onClick={() => openProcess(p)}>
                         <Eye className="h-3.5 w-3.5" /> Ver
                       </Button>
+                      {isAdmin && (
+                        <Button variant="outline" size="sm" className="gap-1.5" onClick={() => openEdit(p)}>
+                          <Pencil className="h-3.5 w-3.5" /> Editar
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
@@ -435,6 +568,75 @@ export default function Processos() {
                   </Button>
                 </DialogFooter>
               )}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Dialog (admin only) */}
+      <Dialog
+        open={!!editingProcess}
+        onOpenChange={(open) => !open && setEditingProcess(null)}
+      >
+        <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto">
+          {editingProcess && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="font-display">
+                  Editar: {editingProcess.nome}
+                </DialogTitle>
+                <p className="text-xs text-muted-foreground">
+                  Alteracoes aqui sao salvas diretamente no processo. O status
+                  (<span className="font-medium">{editingProcess.status}</span>)
+                  nao e modificado. Clique em qualquer secao do stepper para editar.
+                </p>
+              </DialogHeader>
+
+              {/* Campo Data de Revisao (so admin) — fora do wizard */}
+              <div className="border rounded-lg p-3 bg-muted/30 space-y-1.5">
+                <Label className="text-sm">Data de Revisao</Label>
+                <Input
+                  type="date"
+                  value={editDataRevisao}
+                  onChange={(e) => setEditDataRevisao(e.target.value)}
+                  className="bg-background"
+                />
+                <p className="text-xs text-muted-foreground italic">
+                  Define quando este POP devera ser revisto. Apenas administradores podem alterar.
+                </p>
+              </div>
+
+              <div className="py-2">
+                <FormWizard
+                  dados={editDados}
+                  onChange={setEditDados}
+                  mode="admin"
+                  nomeProcesso={editingProcess.nome}
+                  stickyFooter={false}
+                />
+              </div>
+
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => setEditingProcess(null)}
+                  disabled={savingEdit}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  onClick={handleSaveEdit}
+                  disabled={savingEdit || !computeIsValidPermissive(editDados)}
+                  className="gap-1.5"
+                >
+                  {savingEdit ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Salvar alteracoes
+                </Button>
+              </DialogFooter>
             </>
           )}
         </DialogContent>

@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 from docx import Document
-from docx.shared import Pt, RGBColor
+from docx.shared import Pt, RGBColor, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 
@@ -209,37 +209,71 @@ def _adicionar_secoes(doc, dados: dict):
     Adiciona todas as secoes de conteudo do POP usando os estilos
     herdados do template.
 
-    Secoes:
-        - Titulo principal (PROCEDIMENTO OPERACIONAL PADRAO)
-        - Nome do processo
-        - Objetivo, Frequencia, Responsavel
-        - Ferramentas Utilizadas (lista com bullets)
-        - Passo a Passo Detalhado (etapas numeradas)
-        - Observacoes (se houver)
-        - Paragrafo de finalizacao
+    Secoes (na ordem em que aparecem no Word):
+        1. Objetivo
+        2. Setor / Departamento
+        3. Identificacao do Executante
+        4. Resultado Esperado do Processo
+        5. Frequencia, Responsavel
+        6. Aprovacao e Controle
+        7. Ferramentas Utilizadas
+        8. Passo a Passo Detalhado (etapas com tempo medio)
+        9. Indicadores e Impacto
+       10. Excecoes e Tratativas
+       11. Melhorias Sugeridas
+       12. Observacoes
     """
     # Espaco apos tabela (titulo e nome do processo ficam na capa, antes da tabela)
     doc.add_paragraph()
 
-    # Objetivo
+    # 1. Objetivo
     _add_heading(doc, "Objetivo:", level=1)
     _add_body(doc, dados.get("objetivo", ""))
 
-    # Frequencia
+    # 2. Setor / Departamento
+    setor = _g(dados, "setor", "departamento_nome")
+    if setor:
+        _add_heading(doc, "Setor / Departamento:", level=1)
+        _add_body(doc, setor)
+
+    # 3. Identificacao do Executante (cargo, tempo, sucessividade)
+    _add_section_if(doc, "Identificacao do Executante:", [
+        ("Cargo", _g(dados, "cargo")),
+        ("Ha quanto tempo executa", _g(dados, "tempoExecucao", "tempo_execucao")),
+        ("Sucessividade", _g(dados, "sucessividade")),
+    ])
+
+    # 4. RESULTADO ESPERADO DO PROCESSO
+    _add_section_if(doc, "Resultado Esperado do Processo:", [
+        ("Gatilho (onde comeca)", _g(dados, "gatilho")),
+        ("Resultado final (onde termina)", _g(dados, "resultadoFinal", "resultado_final")),
+        ("Areas/setores impactados", _g(dados, "areasImpactadas", "areas_impactadas")),
+        ("Pessoas que participam", _g(dados, "participantes")),
+    ])
+
+    # 5. Frequencia
     _add_heading(doc, "Frequencia:", level=1)
     _add_body(doc, dados.get("frequencia", ""))
 
-    # Responsavel
+    # 5b. Responsavel
     _add_heading(doc, "Responsavel:", level=1)
     _add_body(doc, dados.get("responsavel", ""))
 
-    # Ferramentas Utilizadas
+    # 6. APROVACAO E CONTROLE
+    _add_section_if(doc, "Aprovacao e Controle:", [
+        ("Substituto", _g(dados, "substituto")),
+        ("Aprovador / Validador", _g(dados, "aprovador")),
+        ("Notificados ao concluir", _g(dados, "notificados")),
+        ("Regras / normas / politicas", _g(dados, "regrasNormas", "regras_normas")),
+    ])
+
+    # 7. Ferramentas Utilizadas
     if dados.get("ferramentas"):
         _add_heading(doc, "Ferramentas Utilizadas:", level=1)
         for ferramenta in dados["ferramentas"]:
             _add_bullet(doc, ferramenta)
 
-    # Passo a Passo Detalhado
+    # 8. Passo a Passo Detalhado
     _add_heading(doc, "Passo a Passo Detalhado:", level=1)
     doc.add_paragraph()
 
@@ -253,6 +287,9 @@ def _adicionar_secoes(doc, dados: dict):
             # Condicao/pergunta
             if etapa.get("pergunta"):
                 _add_body(doc, f"Condicao: {etapa['pergunta']}")
+            tempo = etapa.get("tempoMedio") or etapa.get("tempo_medio")
+            if tempo:
+                _add_body(doc, f"Tempo medio: {tempo}")
 
             # Cada ramo como sub-secao
             for ramo in etapa.get("ramificacoes", []):
@@ -284,6 +321,13 @@ def _adicionar_secoes(doc, dados: dict):
                 _add_body(doc, etapa["descricao"])
             if etapa.get("ferramenta"):
                 _add_body(doc, f"Ferramenta: {etapa['ferramenta']}")
+            tempo = etapa.get("tempoMedio") or etapa.get("tempo_medio")
+            if tempo:
+                _add_body(doc, f"Tempo medio: {tempo}")
+
+            # Imagem/screenshot da etapa (se houver)
+            if etapa.get("imagem_url"):
+                _inserir_imagem_etapa(doc, etapa["imagem_url"])
 
             # Sub-etapas legado
             for sub in etapa.get("sub_etapas", []):
@@ -293,6 +337,31 @@ def _adicionar_secoes(doc, dados: dict):
                         _add_body(doc, sub["descricao"])
                 else:
                     _add_body(doc, sub)
+
+    # 9. INDICADORES E IMPACTO
+    _add_section_if(doc, "Indicadores e Impacto:", [
+        ("Volume mensal estimado", _g(dados, "volumeMensal", "volume_mensal")),
+        ("Prazos criticos", _g(dados, "prazosLegais", "prazos_legais")),
+        ("Impacto em caso de falha",
+         _g(dados, "consequenciasNaoExecucao", "consequencias_nao_execucao")),
+    ])
+
+    # 10. EXCECOES E TRATATIVAS
+    _add_section_if(doc, "Excecoes e Tratativas:", [
+        ("Situacao (erros / falhas comuns)", _g(dados, "errosComuns", "erros_comuns")),
+        ("Tratativa (solucoes)", _g(dados, "solucoes")),
+        ("Situacoes criticas", _g(dados, "situacoesCriticas", "situacoes_criticas")),
+    ])
+
+    # 11. Melhorias Sugeridas
+    _add_section_if(doc, "Melhorias Sugeridas:", [
+        ("O que mudaria neste processo", _g(dados, "oQueMudaria", "o_que_mudaria")),
+        ("Etapas manuais que poderiam ser automatizadas",
+         _g(dados, "automatizaveis")),
+        ("Informacoes que precisariam ser validadas",
+         _g(dados, "informacoesValidar", "informacoes_validar")),
+        ("Feedback adicional", _g(dados, "feedbackAdicional", "feedback_adicional")),
+    ])
 
     # Observacoes
     if dados.get("observacoes"):
@@ -309,6 +378,65 @@ def _adicionar_secoes(doc, dados: dict):
     run.bold = True
     run.font.size = Pt(10)
     run.font.name = "Calibri"
+
+
+def _g(dados: dict, *keys: str) -> str:
+    """Pega o primeiro valor nao vazio entre as chaves passadas (camelCase ou snake_case)."""
+    for k in keys:
+        v = dados.get(k)
+        if v and str(v).strip():
+            return str(v)
+    return ""
+
+
+def _add_section_if(doc, titulo: str, campos: list):
+    """Renderiza heading + sub-headings so se ao menos um campo tiver valor.
+
+    campos: lista de tuplas (label, valor). Itens vazios sao ignorados.
+    Se TODOS estiverem vazios, a secao inteira nao e' renderizada.
+    """
+    valores_validos = [(label, valor) for label, valor in campos if valor and str(valor).strip()]
+    if not valores_validos:
+        return
+    _add_heading(doc, titulo, level=1)
+    for label, valor in valores_validos:
+        _add_heading(doc, f"{label}:", level=2)
+        _add_body(doc, str(valor))
+
+
+def _inserir_imagem_etapa(doc, imagem_url: str):
+    """
+    Insere a imagem de uma etapa no documento, resolvendo o caminho
+    relativo (ex: '/uploads/12/step-1-1234567.png') para um caminho
+    absoluto no disco.
+
+    Em caso de arquivo ausente ou formato nao suportado pelo python-docx
+    (PNG, JPG, GIF, BMP), insere um placeholder textual visivel no Word
+    para que o usuario perceba a ausencia.
+    """
+    if not imagem_url:
+        return
+
+    # Resolver caminho relativo para absoluto.
+    # imagem_url ex: '/uploads/12/step-1-1234567.png'
+    # BASE_DIR ex: 'backend/'  -> BASE_DIR / 'uploads/12/step-1-1234567.png'
+    rel = imagem_url.lstrip("/")
+    img_path = BASE_DIR / rel
+
+    if not img_path.exists():
+        _add_body(doc, "[Imagem nao encontrada no servidor]")
+        print(f"AVISO: imagem nao encontrada no disco: {img_path}")
+        return
+
+    try:
+        doc.add_picture(str(img_path), width=Inches(5.5))
+        # Centralizar a imagem recem-adicionada
+        last_para = doc.paragraphs[-1]
+        last_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    except Exception as e:
+        # python-docx nao suporta WebP, HEIC, SVG — insere placeholder textual
+        _add_body(doc, f"[Imagem nao pode ser inserida: formato nao suportado]")
+        print(f"AVISO: falha ao inserir imagem {img_path}: {type(e).__name__}: {e}")
 
 
 def _add_heading(doc, text, level=1):

@@ -6,12 +6,18 @@ interface User {
   nome: string;
   email: string;
   perfil: string;
+  origem?: string | null;
+}
+
+// Usuario criado via claim do formulario publico — acesso restrito.
+export function isVisualizadorExterno(user: User | null): boolean {
+  return !!user && user.perfil === "visualizador" && user.origem === "formulario";
 }
 
 interface AuthContextType {
   user: User | null;
   loading: boolean;
-  login: (email: string, senha: string) => Promise<void>;
+  login: (email: string, senha: string) => Promise<User>;
   logout: () => void;
 }
 
@@ -43,12 +49,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const login = async (email: string, senha: string) => {
+  const login = async (email: string, senha: string): Promise<User> => {
     const res = await api.post("/auth/login", { email, senha });
-    const { access_token, user: userData } = res.data;
+    const { access_token, user: userData } = res.data as { access_token: string; user: User };
     localStorage.setItem("token", access_token);
     localStorage.setItem("user", JSON.stringify(userData));
     setUser(userData);
+    return userData;
   };
 
   const logout = () => {

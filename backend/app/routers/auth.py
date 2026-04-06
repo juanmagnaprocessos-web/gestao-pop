@@ -22,6 +22,7 @@ def login(req: LoginRequest):
         "email": user["email"],
         "nome": user["nome"],
         "perfil": user["perfil"],
+        "origem": user.get("origem"),
     })
     return LoginResponse(access_token=token, user=user)
 

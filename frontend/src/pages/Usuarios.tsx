@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Users, Building2, Plus, Trash2, Loader2 } from "lucide-react";
+import { Users, Building2, Plus, Trash2, Loader2, Pencil, KeyRound, UserCheck, UserX } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { fetchDepartments, fetchUsers, createUser } from "@/lib/api-helpers";
+import { fetchDepartments, fetchUsers, createUser, updateUser, resetUserPassword } from "@/lib/api-helpers";
 import api from "@/api/client";
 
 const perfilLabels: Record<string, string> = {
@@ -43,6 +43,15 @@ export default function UsuariosPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [perfil, setPerfil] = useState("visualizador");
+
+  // Edicao de usuario existente
+  const [editingUser, setEditingUser] = useState<any>(null);
+  const [editNome, setEditNome] = useState("");
+  const [editPerfil, setEditPerfil] = useState("visualizador");
+  const [editAtivo, setEditAtivo] = useState(true);
+  const [novaSenha, setNovaSenha] = useState("");
+  const [showResetSenha, setShowResetSenha] = useState(false);
+
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -90,6 +99,49 @@ export default function UsuariosPage() {
       toast({ title: "Usuário criado com sucesso!" });
     },
     onError: () => toast({ variant: "destructive", title: "Erro ao criar usuário" }),
+  });
+
+  const openEditUser = (u: any) => {
+    setEditingUser(u);
+    setEditNome(u.nome || "");
+    setEditPerfil(u.perfil || "visualizador");
+    setEditAtivo(u.ativo !== false);
+    setNovaSenha("");
+    setShowResetSenha(false);
+  };
+
+  const updateUserMut = useMutation({
+    mutationFn: () =>
+      updateUser(editingUser.id, {
+        nome: editNome,
+        perfil: editPerfil,
+        ativo: editAtivo,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+      toast({ title: "Usuário atualizado!" });
+      setEditingUser(null);
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || "Erro ao atualizar usuário";
+      toast({ variant: "destructive", title: "Erro", description: msg });
+    },
+  });
+
+  const resetPasswordMut = useMutation({
+    mutationFn: () => resetUserPassword(editingUser.id, novaSenha),
+    onSuccess: () => {
+      toast({
+        title: "Senha redefinida!",
+        description: `Nova senha definida para ${editingUser.email}`,
+      });
+      setNovaSenha("");
+      setShowResetSenha(false);
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.detail || "Erro ao redefinir senha";
+      toast({ variant: "destructive", title: "Erro", description: msg });
+    },
   });
 
   return (
@@ -249,6 +301,14 @@ export default function UsuariosPage() {
                     {u.ativo === false && (
                       <Badge variant="destructive" className="text-xs">Inativo</Badge>
                     )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => openEditUser(u)}
+                      className="gap-1"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -256,6 +316,141 @@ export default function UsuariosPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Edit User Dialog */}
+      <Dialog open={!!editingUser} onOpenChange={(open) => !open && setEditingUser(null)}>
+        <DialogContent>
+          {editingUser && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="font-display">Editar usuário</DialogTitle>
+                <p className="text-xs text-muted-foreground">
+                  {editingUser.email}
+                </p>
+              </DialogHeader>
+              <div className="space-y-4 py-4">
+                <div className="space-y-2">
+                  <Label>Nome completo</Label>
+                  <Input
+                    value={editNome}
+                    onChange={(e) => setEditNome(e.target.value)}
+                    placeholder="Nome do usuário"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Perfil</Label>
+                  <Select value={editPerfil} onValueChange={setEditPerfil}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="admin">Administrador</SelectItem>
+                      <SelectItem value="validador">Validador</SelectItem>
+                      <SelectItem value="visualizador">Visualizador</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Status da conta</Label>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant={editAtivo ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setEditAtivo(true)}
+                      className="gap-1.5 flex-1"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Ativo
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={!editAtivo ? "destructive" : "outline"}
+                      size="sm"
+                      onClick={() => setEditAtivo(false)}
+                      className="gap-1.5 flex-1"
+                    >
+                      <UserX className="h-3.5 w-3.5" />
+                      Inativo
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Reset de senha */}
+                <div className="border-t pt-4 space-y-2">
+                  {!showResetSenha ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowResetSenha(true)}
+                      className="gap-1.5 w-full"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Redefinir senha
+                    </Button>
+                  ) : (
+                    <div className="space-y-2">
+                      <Label className="text-sm">Nova senha (mínimo 6 caracteres)</Label>
+                      <Input
+                        type="password"
+                        value={novaSenha}
+                        onChange={(e) => setNovaSenha(e.target.value)}
+                        placeholder="Defina uma senha temporária"
+                        autoComplete="new-password"
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => {
+                            setShowResetSenha(false);
+                            setNovaSenha("");
+                          }}
+                          disabled={resetPasswordMut.isPending}
+                        >
+                          Cancelar
+                        </Button>
+                        <Button
+                          size="sm"
+                          className="flex-1 gap-1.5"
+                          onClick={() => resetPasswordMut.mutate()}
+                          disabled={novaSenha.length < 6 || resetPasswordMut.isPending}
+                        >
+                          {resetPasswordMut.isPending ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <KeyRound className="h-3.5 w-3.5" />
+                          )}
+                          Confirmar nova senha
+                        </Button>
+                      </div>
+                      <p className="text-xs text-muted-foreground italic">
+                        Avise o usuário sobre a nova senha por outro canal seguro.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setEditingUser(null)}>
+                  Cancelar
+                </Button>
+                <Button
+                  onClick={() => updateUserMut.mutate()}
+                  disabled={!editNome || updateUserMut.isPending}
+                >
+                  {updateUserMut.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    "Salvar alterações"
+                  )}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
