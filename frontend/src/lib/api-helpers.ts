@@ -59,6 +59,42 @@ export async function createSolicitation(nome_processo: string, departamento_id:
   return data as { processo_id: number; token: string };
 }
 
+// Import de POP a partir de Word
+export interface ImportWordSuccess {
+  processo_id: number;
+  codigo: string;
+  nome: string;
+  departamento_id: number;
+  campos_extraidos: string[];
+  warnings: string[];
+  formato: "A" | "B";
+}
+
+export interface ImportWordNeedsDepartamento {
+  erro: "departamento_nao_identificado";
+  preview: {
+    nome: string;
+    campos_extraidos: string[];
+    warnings: string[];
+    formato: "A" | "B";
+  };
+}
+
+export type ImportWordResponse = ImportWordSuccess | ImportWordNeedsDepartamento;
+
+export async function importarProcessoWord(
+  file: File,
+  departamentoId?: number,
+): Promise<ImportWordResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (departamentoId !== undefined) {
+    formData.append("departamento_id", String(departamentoId));
+  }
+  const { data } = await api.post("/processos/import-word", formData);
+  return data as ImportWordResponse;
+}
+
 // ═══════════════════════════════════════════════════════════════
 // Formulario publico — rascunho persistente + login vinculado
 // ═══════════════════════════════════════════════════════════════
@@ -184,7 +220,7 @@ export async function fetchMermaidHtml(processoId: number) {
 
 export async function createMiroBoard(processoId: number) {
   const { data } = await api.post(`/miro/${processoId}/create-board`);
-  return data as { board_url: string; board_id: string };
+  return data as { board_url: string; board_id: string; reused: boolean };
 }
 
 // Calendario

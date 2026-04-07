@@ -1,6 +1,10 @@
 """Router de processos."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import shutil
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from typing import Optional
 from app.models import AtualizarStatusRequest, EditarDadosProcessoRequest
 from app.database import (
@@ -13,6 +17,9 @@ from app.database import (
     criar_token,
     obter_rascunho_por_processo,
     editar_dados_processo,
+    criar_solicitacao,
+    listar_departamentos,
+    salvar_arquivos_gerados,
 )
 from app.dependencies import (
     get_current_user,
@@ -21,6 +28,8 @@ from app.dependencies import (
     require_interno,
     eh_visualizador_externo,
 )
+from app.config import UPLOADS_DIR, SAIDA_DIR
+from app.services.parse_pop_word import parse_pop_docx
 
 router = APIRouter()
 
@@ -96,6 +105,114 @@ def editar_dados(
         raise HTTPException(status_code=404, detail="Processo nao encontrado")
     editar_dados_processo(processo_id, req.dados, user["id"], req.data_revisao)
     return {"mensagem": "Dados atualizados com sucesso", "processo_id": processo_id}
+
+
+@router.post("/import-word")
+async def importar_word(
+    file: UploadFile = File(...),
+    departamento_id: Optional[int] = Form(None),
+    user: dict = Depends(require_admin),
+):
+    """Importa um POP a partir de um arquivo .docx.
+
+    Cria um processo com status='pendente' e os dados extraidos pelo parser.
+    Anexa o .docx original a coluna `arquivo_word` para download posterior.
+    """
+    # Validacao basica
+    filename = file.filename or "upload.docx"
+    if not filename.lower().endswith(".docx"):
+        raise HTTPException(status_code=400, detail="Apenas arquivos .docx sao aceitos")
+
+    # Salva temporariamente
+    tmp_dir = UPLOADS_DIR / "_import_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_id = uuid.uuid4().hex
+    tmp_path = tmp_dir / f"{tmp_id}.docx"
+    content = await file.read()
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Arquivo maior que 10MB")
+    tmp_path.write_bytes(content)
+
+    # Parse
+    try:
+        parsed = parse_pop_docx(tmp_path)
+    except Exception as e:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Falha ao ler o Word: {e}")
+
+    # Resolve departamento
+    dep_id = departamento_id
+    if dep_id is None:
+        sigla = parsed.get("departamento_sigla")
+        if sigla:
+            for d in listar_departamentos():
+                if d["sigla"].upper() == sigla.upper():
+                    dep_id = d["id"]
+                    break
+        # Tenta fuzzy via dados.setor
+        if dep_id is None and parsed["dados"].get("setor"):
+            setor_norm = parsed["dados"]["setor"].strip().lower()
+            for d in listar_departamentos():
+                if d["nome"].lower() == setor_norm:
+                    dep_id = d["id"]
+                    break
+
+    if dep_id is None:
+        # Mantem tmp pra retry com departamento manual
+        tmp_path.unlink(missing_ok=True)
+        return {
+            "erro": "departamento_nao_identificado",
+            "preview": {
+                "nome": parsed["nome"],
+                "campos_extraidos": parsed["campos_extraidos"],
+                "warnings": parsed["warnings"],
+                "formato": parsed["formato"],
+            },
+        }
+
+    # data_revisao: extraido do Word ou padrao (hoje + 1 ano)
+    from datetime import datetime, timedelta
+    data_revisao = parsed.get("data_revisao")
+    if not data_revisao:
+        data_revisao = (datetime.now() + timedelta(days=365)).strftime("%Y-%m-%d")
+
+    # Cria processo
+    processo_id, _token = criar_solicitacao(
+        nome_processo=parsed["nome"],
+        departamento_id=dep_id,
+        criado_por_id=user["id"],
+        data_revisao=data_revisao,
+    )
+
+    # Preenche dados
+    editar_dados_processo(processo_id, parsed["dados"], user["id"], data_revisao=data_revisao)
+
+    # Move pra pendente
+    atualizar_status(
+        processo_id,
+        "pendente",
+        user["id"],
+        comentarios=f"Importado de {filename}. Campos extraidos: {len(parsed['campos_extraidos'])}.",
+    )
+
+    # Move o .docx original pra saida e linka como arquivo_word
+    proc = obter_processo(processo_id)
+    codigo = proc["codigo"]
+    SAIDA_DIR.mkdir(parents=True, exist_ok=True)
+    arquivo_final = SAIDA_DIR / f"POP_{codigo}_origem.docx"
+    shutil.move(str(tmp_path), str(arquivo_final))
+    salvar_arquivos_gerados(processo_id, str(arquivo_final), proc.get("arquivo_fluxograma") or "")
+
+    return {
+        "processo_id": processo_id,
+        "codigo": codigo,
+        "nome": parsed["nome"],
+        "departamento_id": dep_id,
+        "data_revisao": data_revisao,
+        "campos_extraidos": parsed["campos_extraidos"],
+        "warnings": parsed["warnings"],
+        "formato": parsed["formato"],
+    }
 
 
 @router.get("/{processo_id}/rascunho")

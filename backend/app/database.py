@@ -491,6 +491,47 @@ def salvar_arquivos_gerados(processo_id: int, arquivo_word: str, arquivo_fluxogr
         conn.close()
 
 
+def salvar_miro_board(processo_id: int, board_id: str, board_url: str):
+    """Persiste o ID e URL do board Miro associado ao processo."""
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE processos SET miro_board_id = ?, miro_board_url = ?, atualizado_em = ? WHERE id = ?",
+            (board_id, board_url, _agora(), processo_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def obter_miro_board(processo_id: int) -> dict | None:
+    """Retorna {board_id, board_url} se o processo ja tem board Miro, senao None."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT miro_board_id, miro_board_url FROM processos WHERE id = ?",
+            (processo_id,),
+        ).fetchone()
+        if row and row["miro_board_id"]:
+            return {"board_id": row["miro_board_id"], "board_url": row["miro_board_url"]}
+        return None
+    finally:
+        conn.close()
+
+
+def limpar_miro_board(processo_id: int):
+    """Limpa o vinculo Miro de um processo (usado quando o board nao existe mais)."""
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE processos SET miro_board_id = NULL, miro_board_url = NULL WHERE id = ?",
+            (processo_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def obter_historico(processo_id: int) -> list:
     conn = get_db()
     try:
@@ -508,6 +549,10 @@ def obter_historico(processo_id: int) -> list:
 
 
 def processos_vencendo(dias: int = 30) -> list:
+    """Lista processos com data_revisao dentro dos proximos N dias OU vencidos.
+
+    Inclui processos com status pendente/revisao/aprovado (exclui rascunho/obsoleto).
+    """
     conn = get_db()
     try:
         limite = (datetime.now() + timedelta(days=dias)).strftime("%Y-%m-%d")
@@ -517,7 +562,10 @@ def processos_vencendo(dias: int = 30) -> list:
                       d.sigla AS departamento_sigla
                FROM processos p
                LEFT JOIN departamentos d ON p.departamento_id = d.id
-               WHERE p.status = 'aprovado' AND p.data_revisao <= ?
+               WHERE p.status IN ('pendente', 'revisao', 'aprovado')
+                 AND p.data_revisao IS NOT NULL
+                 AND p.data_revisao != ''
+                 AND p.data_revisao <= ?
                ORDER BY p.data_revisao ASC""",
             (limite,),
         ).fetchall()
@@ -1033,33 +1081,85 @@ def criar_revisao_calendario(processo_id: int, data_revisao: str):
 
 
 def listar_revisoes_calendario(mes: int = None, ano: int = None) -> list:
+    """Retorna eventos de calendario unificando duas fontes:
+
+    1. Entradas manuais da tabela `revisao_calendario`
+    2. Coluna `processos.data_revisao` para todos os processos nao-rascunho/obsoleto
+    """
     conn = get_db()
     try:
-        base_sql = """
-            SELECT rc.*, p.nome AS processo_nome, p.codigo AS processo_codigo,
-                   d.nome AS departamento_nome
+        results: list[dict] = []
+
+        # Fonte 1: revisao_calendario (manual)
+        sql_rc = """
+            SELECT rc.id AS rc_id, rc.processo_id, rc.data_revisao, rc.completado,
+                   p.nome, p.codigo AS processo_codigo,
+                   p.status,
+                   d.nome AS departamento_nome, d.sigla AS departamento_sigla,
+                   'revisao_manual' AS tipo_evento
             FROM revisao_calendario rc
             LEFT JOIN processos p ON rc.processo_id = p.id
             LEFT JOIN departamentos d ON p.departamento_id = d.id
         """
-        params = []
+        params_rc: list = []
         if mes is not None and ano is not None:
-            base_sql += (
+            sql_rc += (
                 " WHERE cast(strftime('%m', rc.data_revisao) as integer) = ?"
                 " AND cast(strftime('%Y', rc.data_revisao) as integer) = ?"
             )
-            params = [mes, ano]
+            params_rc = [mes, ano]
         elif ano is not None:
-            base_sql += " WHERE cast(strftime('%Y', rc.data_revisao) as integer) = ?"
-            params = [ano]
-        base_sql += " ORDER BY rc.data_revisao ASC"
-        rows = conn.execute(base_sql, params).fetchall()
-        return [dict(r) for r in rows]
+            sql_rc += " WHERE cast(strftime('%Y', rc.data_revisao) as integer) = ?"
+            params_rc = [ano]
+
+        rows_rc = conn.execute(sql_rc, params_rc).fetchall()
+        for r in rows_rc:
+            d = dict(r)
+            # Normaliza id para o frontend (rc tem prefixo)
+            d["id"] = f"rc-{d['rc_id']}"
+            results.append(d)
+
+        # Fonte 2: processos com data_revisao (status nao-rascunho/obsoleto)
+        sql_p = """
+            SELECT p.id AS processo_id, p.id, p.nome, p.codigo AS processo_codigo,
+                   p.data_revisao, p.status, 0 AS completado,
+                   d.nome AS departamento_nome, d.sigla AS departamento_sigla,
+                   'revisao_processo' AS tipo_evento
+            FROM processos p
+            LEFT JOIN departamentos d ON p.departamento_id = d.id
+            WHERE p.status IN ('pendente', 'revisao', 'aprovado')
+              AND p.data_revisao IS NOT NULL
+              AND p.data_revisao != ''
+        """
+        params_p: list = []
+        if mes is not None and ano is not None:
+            sql_p += (
+                " AND cast(strftime('%m', p.data_revisao) as integer) = ?"
+                " AND cast(strftime('%Y', p.data_revisao) as integer) = ?"
+            )
+            params_p = [mes, ano]
+        elif ano is not None:
+            sql_p += " AND cast(strftime('%Y', p.data_revisao) as integer) = ?"
+            params_p = [ano]
+
+        rows_p = conn.execute(sql_p, params_p).fetchall()
+        for r in rows_p:
+            d = dict(r)
+            d["id"] = f"p-{d['processo_id']}"
+            results.append(d)
+
+        # Ordenar por data
+        results.sort(key=lambda x: x.get("data_revisao") or "")
+        return results
     finally:
         conn.close()
 
 
 def revisoes_em_dias(dias: int) -> list:
+    """Retorna processos com data_revisao dentro dos proximos N dias.
+
+    Inclui processos com status pendente/revisao/aprovado (exclui rascunho e obsoleto).
+    """
     conn = get_db()
     try:
         hoje = datetime.now().strftime("%Y-%m-%d")
@@ -1070,9 +1170,10 @@ def revisoes_em_dias(dias: int) -> list:
                FROM processos p
                LEFT JOIN departamentos d ON p.departamento_id = d.id
                LEFT JOIN revisao_calendario rc ON rc.processo_id = p.id
-               WHERE p.status = 'aprovado'
+               WHERE p.status IN ('pendente', 'revisao', 'aprovado')
                  AND (
-                     (p.data_revisao >= ? AND p.data_revisao <= ?)
+                     (p.data_revisao IS NOT NULL AND p.data_revisao != ''
+                      AND p.data_revisao >= ? AND p.data_revisao <= ?)
                      OR (rc.data_revisao >= ? AND rc.data_revisao <= ?
                          AND rc.completado = 0)
                  )

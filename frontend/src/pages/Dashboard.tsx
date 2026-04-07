@@ -1,10 +1,12 @@
 import { useMemo } from "react";
-import { FileText, FolderOpen, Clock, CheckCircle2, AlertTriangle } from "lucide-react";
+import { FileText, FolderOpen, Clock, CheckCircle2, AlertTriangle, CalendarDays } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useQuery } from "@tanstack/react-query";
 import { fetchProcesses, fetchExpiringProcesses } from "@/lib/api-helpers";
-import { format } from "date-fns";
+import { format, differenceInDays, isBefore } from "date-fns";
+import { ptBR } from "date-fns/locale";
+import { Link } from "react-router-dom";
 
 const statusLabels: Record<string, string> = {
   rascunho: "Rascunho",
@@ -64,6 +66,67 @@ export default function Dashboard() {
           </Card>
         ))}
       </div>
+
+      <Card className="border shadow-sm">
+        <CardHeader>
+          <CardTitle className="text-lg font-display flex items-center gap-2">
+            <CalendarDays className="h-5 w-5 text-primary" />
+            Próximos Vencimentos (30 dias)
+            <Link to="/calendario" className="ml-auto text-xs font-normal text-muted-foreground hover:text-primary underline">
+              Ver calendário
+            </Link>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {expiring.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
+              <CheckCircle2 className="h-10 w-10 mb-2 opacity-30" />
+              <p className="text-sm">Nenhum POP vence nos próximos 30 dias</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {expiring.slice(0, 5).map((p: any) => {
+                const data = new Date(p.data_revisao);
+                const hoje = new Date();
+                const dias = differenceInDays(data, hoje);
+                const vencido = isBefore(data, hoje);
+                return (
+                  <div key={p.id} className="flex items-center justify-between p-3 rounded-lg border">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-sm truncate">{p.nome}</p>
+                      <div className="flex gap-2 mt-1 items-center">
+                        <Badge variant="outline" className="text-xs">
+                          {p.departamento_nome || p.departamento_sigla}
+                        </Badge>
+                        {p.codigo && (
+                          <span className="text-xs font-mono text-muted-foreground">{p.codigo}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right ml-3 shrink-0">
+                      <Badge variant={vencido ? "destructive" : dias <= 7 ? "default" : "secondary"} className="text-xs">
+                        {format(data, "dd/MM/yyyy", { locale: ptBR })}
+                      </Badge>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        {vencido
+                          ? `vencido há ${Math.abs(dias)} dia${Math.abs(dias) !== 1 ? "s" : ""}`
+                          : dias === 0
+                          ? "vence hoje"
+                          : `em ${dias} dia${dias !== 1 ? "s" : ""}`}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+              {expiring.length > 5 && (
+                <p className="text-xs text-muted-foreground text-center pt-1">
+                  +{expiring.length - 5} outros — ver no calendário
+                </p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Card className="border shadow-sm">
         <CardHeader>

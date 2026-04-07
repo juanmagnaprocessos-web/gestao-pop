@@ -25,19 +25,60 @@ Arquitetura monorepo: React frontend + FastAPI backend + SQLite.
 
 ## Como rodar
 
+### Dev local (Windows do Juan)
+
 ```bash
-# Backend (porta 8001)
+# Backend (porta 8001, so escuta em 127.0.0.1)
 cd backend
 pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8001
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 
-# Frontend (porta 5176, proxy /api -> 8001)
+# Frontend (porta 5175, proxy /api -> 8001)
 cd frontend
 npm install
 npm run dev
 ```
 
-CORS configurado em `backend/app/config.py` para `localhost:5173`, `localhost:5176` e `localhost:3000`.
+CORS aceita por padrão `http://localhost:5173`, `http://localhost:5176` e
+`http://localhost:3000`. Pra customizar, definir `CORS_ORIGINS` no `.env`.
+
+### Produção (VM rede interna)
+
+Em VM, o backend precisa escutar em `0.0.0.0` (não em `127.0.0.1`) pra aceitar
+conexões de outras máquinas. O frontend é buildado (`npm run build`) e servido
+por um reverse proxy (Nginx) que também roteia `/api`, `/uploads` e `/saida`
+pro backend.
+
+```bash
+# 1. Configurar variaveis de ambiente
+cp backend/.env.example backend/.env
+# editar backend/.env e definir SECRET_KEY (gerar aleatorio), CORS_ORIGINS,
+# DB_PATH (ver instrucoes dentro do arquivo)
+
+# 2. Buildar frontend
+cd frontend
+npm install
+npm run build       # gera frontend/dist/
+
+# 3. Subir backend (atras de Nginx, sem --reload)
+cd ../backend
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8001
+```
+
+Ver plano de deploy completo (Docker, systemd, Nginx) em
+`C:\Users\Juan.Pablo\.claude\plans\concurrent-roaming-pearl.md`.
+
+### Variáveis de ambiente
+
+Documentadas em `backend/.env.example`. Resumo:
+
+| Variável | Default | Quando definir |
+|---|---|---|
+| `DB_PATH` | `{backend}/dados/gestao_pop.db` | Sempre em produção |
+| `SECRET_KEY` | `magna-pop-secret-key-change-in-production` | **Sempre em produção** |
+| `CORS_ORIGINS` | `localhost:5173,5176,3000` | Quando frontend rodar em outro host |
+| `MIRO_ACCESS_TOKEN` | vazio | Pra usar integração Miro |
 
 ## Login padrão
 

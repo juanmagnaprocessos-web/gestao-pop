@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { FolderOpen, Eye, CheckCircle2, XCircle, Clock, FileDown, Loader2, FileImage, Printer, Download, Pencil, ExternalLink, Save } from "lucide-react";
+import { FolderOpen, Eye, CheckCircle2, XCircle, Clock, FileDown, Loader2, FileImage, Printer, Download, Pencil, ExternalLink, Save, Upload } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth, isVisualizadorExterno } from "@/contexts/AuthContext";
 import { FormWizard } from "@/components/wizard/FormWizard";
+import { ImportWordDialog } from "@/components/ImportWordDialog";
 import { ProcessoDados } from "@/components/wizard/types";
 import {
   emptyProcessoDados,
@@ -85,6 +86,7 @@ export default function Processos() {
   const [mermaidProcessName, setMermaidProcessName] = useState("");
   const [mermaidProcessId, setMermaidProcessId] = useState<number | null>(null);
   const [miroLoading, setMiroLoading] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const { toast } = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -262,15 +264,25 @@ export default function Processos() {
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="text-3xl font-display font-bold text-foreground">
-          {externo ? "Procedimentos Aprovados" : "Processos"}
-        </h1>
-        <p className="text-muted-foreground mt-1">
-          {externo
-            ? "Consulte os POPs aprovados e disponíveis para uso"
-            : "Gerencie e valide procedimentos operacionais padrão"}
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-display font-bold text-foreground">
+            {externo ? "Procedimentos Aprovados" : "Processos"}
+          </h1>
+          <p className="text-muted-foreground mt-1">
+            {externo
+              ? "Consulte os POPs aprovados e disponíveis para uso"
+              : "Gerencie e valide procedimentos operacionais padrão"}
+          </p>
+        </div>
+        {isAdmin && (
+          <Button
+            onClick={() => setImportDialogOpen(true)}
+            className="gap-1.5 shrink-0"
+          >
+            <Upload className="h-4 w-4" /> Importar Word
+          </Button>
+        )}
       </div>
 
       <Card className="border shadow-sm">
@@ -359,6 +371,15 @@ export default function Processos() {
           )}
         </CardContent>
       </Card>
+
+      {/* Import Word Dialog (admin only) */}
+      <ImportWordDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ["processes"] });
+        }}
+      />
 
       {/* Process Detail Dialog */}
       <Dialog open={!!selectedProcess} onOpenChange={() => setSelectedProcess(null)}>
@@ -738,10 +759,26 @@ export default function Processos() {
                 try {
                   const result = await createMiroBoard(mermaidProcessId);
                   window.open(result.board_url, "_blank");
-                  toast({ title: "Board criado no Miro!", description: "Abrindo em nova aba..." });
+                  toast({
+                    title: result.reused ? "Reabrindo board existente no Miro" : "Board criado no Miro!",
+                    description: result.reused
+                      ? "Este processo ja tem um board vinculado — abrindo em nova aba..."
+                      : "Abrindo em nova aba...",
+                  });
                 } catch (err: any) {
-                  const msg = err?.response?.data?.detail || "Erro ao criar board no Miro";
-                  toast({ variant: "destructive", title: "Erro Miro", description: msg });
+                  // Backend pode retornar detail como string OU objeto {code, message}
+                  const detail = err?.response?.data?.detail;
+                  let title = "Erro Miro";
+                  let msg = "Erro ao criar board no Miro";
+                  if (typeof detail === "string") {
+                    msg = detail;
+                  } else if (detail && typeof detail === "object") {
+                    msg = detail.message || JSON.stringify(detail);
+                    if (detail.code === "miro_board_limit") {
+                      title = "Limite de boards Miro atingido";
+                    }
+                  }
+                  toast({ variant: "destructive", title, description: msg });
                 } finally {
                   setMiroLoading(false);
                 }
